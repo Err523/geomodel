@@ -79,13 +79,13 @@ class Retriever_s(nn.Module):
 
         self.non_text_entity_emb = nn.Embedding(1, emb_size)
         self.topic_pe = topic_pe
-        # self.dde = DDE(**DDE_kwargs)
+        self.dde = DDE(**DDE_kwargs)
 
-        # 4. 计算 pred_in_size (without DDE, with geo_features 256)
-        pred_in_size = 4 * emb_size
+        # 4. 计算 pred_in_size (with DDE, without relation and geo_features)
+        pred_in_size = 3 * emb_size
         if topic_pe:
             pred_in_size += 2 * 2
-        pred_in_size += 256  # geo_features 拼接到 relation
+        pred_in_size += 2 * 2 * (DDE_kwargs['num_rounds'] + DDE_kwargs['num_reverse_rounds'])
 
         self.pred = nn.Sequential(
             nn.Linear(pred_in_size, emb_size), nn.ReLU(), nn.Linear(emb_size, 1)
@@ -200,23 +200,21 @@ class Retriever_s(nn.Module):
         if self.topic_pe:
             h_e_list.append(topic_entity_one_hot)
 
-        # 3. DDE (注释掉)
-        # edge_index = torch.stack([h_id_tensor, t_id_tensor], dim=0)
-        # reverse_edge_index = torch.stack([t_id_tensor, h_id_tensor], dim=0)
-        # dde_list = self.dde(topic_entity_one_hot, edge_index, reverse_edge_index)
-        # h_e_list.extend(dde_list)
+        # 3. DDE (加回来)
+        edge_index = torch.stack([h_id_tensor, t_id_tensor], dim=0)
+        reverse_edge_index = torch.stack([t_id_tensor, h_id_tensor], dim=0)
+        dde_list = self.dde(topic_entity_one_hot, edge_index, reverse_edge_index)
+        h_e_list.extend(dde_list)
         h_e = torch.cat(h_e_list, dim=1)
 
-        # 4. 构建 triple (text分支 + geo_features拼接到relation)
+        # 4. 构建 triple (without relation and geo_features, with DDE)
         h_q = q_emb
-        h_r = relation_embs[r_id_tensor]
-        h_r_with_geo = torch.cat([h_r, geo_features], dim=1)  # relation + geo_features
+        # relation_embs 和 geo_features 不再使用
 
         h_triple = torch.cat(
             [
-                h_q.expand(len(h_r), -1),
+                h_q.expand(len(h_id_tensor), -1),
                 h_e[h_id_tensor],
-                h_r_with_geo,
                 h_e[t_id_tensor],
             ],
             dim=1,
