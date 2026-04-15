@@ -79,32 +79,32 @@ class Retriever_s(nn.Module):
 
         self.non_text_entity_emb = nn.Embedding(1, emb_size)
         self.topic_pe = topic_pe
-        self.dde = DDE(**DDE_kwargs)
+        # self.dde = DDE(**DDE_kwargs)
 
-        # 4. 计算 pred_in_size (without DDE)
+        # 4. 计算 pred_in_size (without DDE, with geo_features 256)
         pred_in_size = 4 * emb_size
         if topic_pe:
             pred_in_size += 2 * 2
+        pred_in_size += 256  # geo_features 拼接到 relation
 
         self.pred = nn.Sequential(
             nn.Linear(pred_in_size, emb_size), nn.ReLU(), nn.Linear(emb_size, 1)
         )
 
-        # 5. spa_pred: 串联结构，接收Stage1的score_text作为输入 (without DDE)
-        # 输入: q_emb(emb_size) + h_e[h](emb_size) + geo_features(256) + h_e[t](emb_size) + score_text(1)
-        spa_pred_in_size = (
-            emb_size + emb_size + 256 + emb_size + 1
-        )  # q + h_e[h] + geo(替代r,256) + h_e[t] + score_text_from_stage1
-        if topic_pe:
-            spa_pred_in_size += 2 * 2
-
-        self.spa_pred = nn.Sequential(
-            nn.Linear(spa_pred_in_size, emb_size),
-            nn.ReLU(),
-            nn.Linear(emb_size, 256),
-            nn.ReLU(),
-            nn.Linear(256, 1),
-        )
+        # 5. spa_pred: 注释掉
+        # spa_pred_in_size = (
+        #     emb_size + emb_size + 256 + emb_size + 1
+        # )  # q + h_e[h] + geo(替代r,256) + h_e[t] + score_text_from_stage1
+        # if topic_pe:
+        #     spa_pred_in_size += 2 * 2
+        #
+        # self.spa_pred = nn.Sequential(
+        #     nn.Linear(spa_pred_in_size, emb_size),
+        #     nn.ReLU(),
+        #     nn.Linear(emb_size, 256),
+        #     nn.ReLU(),
+        #     nn.Linear(256, 1),
+        # )
 
     def _load_geo_encoder(self, ckpt_path, device="cpu"):
         """从 best_model.pt 加载 GeoEncoder (只加载 visual 部分)"""
@@ -200,22 +200,23 @@ class Retriever_s(nn.Module):
         if self.topic_pe:
             h_e_list.append(topic_entity_one_hot)
 
-        # 3. DDE (注释掉，去掉DDE)
+        # 3. DDE (注释掉)
         # edge_index = torch.stack([h_id_tensor, t_id_tensor], dim=0)
         # reverse_edge_index = torch.stack([t_id_tensor, h_id_tensor], dim=0)
         # dde_list = self.dde(topic_entity_one_hot, edge_index, reverse_edge_index)
         # h_e_list.extend(dde_list)
         h_e = torch.cat(h_e_list, dim=1)
 
-        # 4. 构建 triple (text分支)
+        # 4. 构建 triple (text分支 + geo_features拼接到relation)
         h_q = q_emb
         h_r = relation_embs[r_id_tensor]
+        h_r_with_geo = torch.cat([h_r, geo_features], dim=1)  # relation + geo_features
 
         h_triple = torch.cat(
             [
                 h_q.expand(len(h_r), -1),
                 h_e[h_id_tensor],
-                h_r,
+                h_r_with_geo,
                 h_e[t_id_tensor],
             ],
             dim=1,
@@ -223,20 +224,19 @@ class Retriever_s(nn.Module):
 
         score_text = self.pred(h_triple)  # (num_triples, 1)
 
-        # 5. 构建 spa triple (空间分支: geo_features替代hr，注入stage1的score_text)
-        h_spa_triple_with_score = torch.cat(
-            [
-                h_q.expand(len(h_r), -1),
-                h_e[h_id_tensor],
-                geo_features,  # 用geo_features替代原始relation
-                h_e[t_id_tensor],
-                score_text,  # 注入第一阶段的分数
-            ],
-            dim=1,
-        )
+        # 5. spa_pred 注释掉
+        # h_spa_triple_with_score = torch.cat(
+        #     [
+        #         h_q.expand(len(h_r), -1),
+        #         h_e[h_id_tensor],
+        #         geo_features,  # 用geo_features替代原始relation
+        #         h_e[t_id_tensor],
+        #         score_text,  # 注入第一阶段的分数
+        #     ],
+        #     dim=1,
+        # )
+        #
+        # res_score = self.spa_pred(h_spa_triple_with_score)  # (num_triples, 1)
+        # final_score = score_text + res_score  # 最终得分 = 基准分 + 修正分
 
-        # Stage 2 预测修正值，残差直连
-        res_score = self.spa_pred(h_spa_triple_with_score)  # (num_triples, 1)
-        final_score = score_text + res_score  # 最终得分 = 基准分 + 修正分
-
-        return final_score
+        return score_text
